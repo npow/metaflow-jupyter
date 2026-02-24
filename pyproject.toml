@@ -16,7 +16,23 @@ dependencies = [
 
 [project.optional-dependencies]
 widgets = ["anywidget"]
-dev = ["pytest", "nbformat"]
+dev = ["pytest", "nbformat", "ruff", "pre-commit"]
 
 [project.scripts]
 mf-export = "metaflow_jupyter.export:main"
+
+[tool.ruff]
+line-length = 88
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B"]
+# E/W = pycodestyle, F = pyflakes, I = isort, B = bugbear
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B", "E501"]
+
+# https://docs.pytest.org/en/latest/customize.html
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q -v"
