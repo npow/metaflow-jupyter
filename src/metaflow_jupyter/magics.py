@@ -3,5 +3,6 @@
 
 def register_magics(ipython):
     """Register all metaflow-jupyter magics with the IPython instance."""
-    # TODO: implement %%step, %run_flow, %mf_show
-    pass
+    from .show import MfShowMagics
+
+    ipython.register_magics(MfShowMagics)
