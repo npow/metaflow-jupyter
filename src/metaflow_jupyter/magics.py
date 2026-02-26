@@ -27,7 +27,7 @@ class MetaflowMagics(Magics):
                 "%%step requires a step name as the first argument.\n"
                 "Example:  %%step start"
             )
-        _registry.add(name, cell)
+        _registry.add(name, cell, step_type="normal")
         print(
             f"[metaflow-jupyter] Step '{name}' registered. "
             f"Steps so far: {_registry.names}"
@@ -38,7 +38,7 @@ class MetaflowMagics(Magics):
         """
         %%join_step <name>
         Register a Metaflow join step — generates def step(self, inputs):
-        Use this after a branching or foreach fan-out.
+        self.next(...) is optional for join steps.
 
         Example:
             %%join_step join_results
@@ -51,7 +51,7 @@ class MetaflowMagics(Magics):
                 "%%join_step requires a step name as the first argument.\n"
                 "Example:  %%join_step join_results"
             )
-        _registry.add_join(name, cell)
+        _registry.add(name, cell, step_type="join")
         print(
             f"[metaflow-jupyter] Join step '{name}' registered. "
             f"Steps so far: {_registry.names}"
@@ -76,6 +76,9 @@ class MetaflowMagics(Magics):
                 'Example:  %flow_decorator @project(name="myproject")'
             )
         _registry.add_flow_decorator(decorator)
+        print(
+            f"[metaflow-jupyter] Flow decorator '{decorator.strip()}' registered."
+        )
 
     @cell_magic
     def imports(self, line, cell):
@@ -90,14 +93,20 @@ class MetaflowMagics(Magics):
             from sklearn.linear_model import LogisticRegression
         """
         _registry.set_imports(cell)
+        print(
+            f"[metaflow-jupyter] Imports registered "
+            f"({len(cell.splitlines())} lines)."
+        )
 
     @cell_magic
     def params(self, line, cell):
         """
         %%params
-        Define Metaflow Parameters as class-level attributes on the FlowSpec.
+        Define class-level attributes injected on the FlowSpec.
+        Assignments must use valid Python identifier variable names.
         Running it again overwrites the previous params.
-        'Parameter' is auto-imported — do not import it manually.
+        'Parameter' is auto-imported if params are present.
+        Parameter(...) assignments are common, but not strictly required.
 
         Example:
             %%params
@@ -105,6 +114,10 @@ class MetaflowMagics(Magics):
             batch_size = Parameter("batch_size", default=32)
         """
         _registry.set_params(cell)
+        print(
+            f"[metaflow-jupyter] Parameters registered "
+            f"({len(cell.splitlines())} lines)."
+        )
 
     @line_magic
     def step_decorator(self, line):
@@ -126,6 +139,10 @@ class MetaflowMagics(Magics):
             )
         step_name, decorator = parts
         _registry.add_decorator(step_name, decorator)
+        print(
+            f"[metaflow-jupyter] Decorator '{decorator}' "
+            f"attached to step '{step_name}'."
+        )
 
     @line_magic
     def run_flow(self, line):
@@ -207,7 +224,7 @@ class MetaflowMagics(Magics):
         if _registry.flow_decorators:
             print(f"  flow: {', '.join(_registry.flow_decorators)}")
         for i, entry in enumerate(_registry.steps, 1):
-            kind = "join" if entry.is_join else "step"
+            kind = entry.step_type
             decs = ", ".join(entry.decorators) or "none"
             print(f"  {i}. {entry.name} ({kind})  [decorators: {decs}]")
 

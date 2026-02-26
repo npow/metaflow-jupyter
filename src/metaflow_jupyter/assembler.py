@@ -1,21 +1,22 @@
 """Assemble a FlowSpec .py file from registered steps."""
+from functools import lru_cache
 import re
 import textwrap
 from .registry import StepRegistry
-
-# Metaflow decorators that can be imported directly from metaflow
-_METAFLOW_DECORATORS = {
-    "retry", "batch", "resources", "timeout", "catch",
-    "conda", "environment", "kubernetes", "card", "project",
-    "parallel", "pypi", "pip", "secrets", "trigger",
-    "trigger_on_finish", "schedule",
-}
 
 
 def _extract_decorator_name(decorator: str) -> str:
     """Extract bare name from a decorator string, e.g. '@retry(times=3)' -> 'retry'."""
     name = decorator.lstrip("@")
     return re.split(r"[\(\s]", name)[0]
+
+
+@lru_cache(maxsize=1)
+def _metaflow_decorator_names() -> set:
+    """Return decorator names from installed Metaflow plugin registries."""
+    from metaflow.plugins import FLOW_DECORATORS, STEP_DECORATORS
+
+    return {cls.name for cls in FLOW_DECORATORS} | {cls.name for cls in STEP_DECORATORS}
 
 
 def assemble_flow(registry: StepRegistry, flow_name: str) -> str:
@@ -31,13 +32,14 @@ def assemble_flow(registry: StepRegistry, flow_name: str) -> str:
 
     # Collect all Metaflow decorator names used (steps + flow-level)
     used_mf_decorators = set()
+    mf_decorator_names = _metaflow_decorator_names()
     all_decorators = (
         [d for e in registry.steps for d in e.decorators]
         + registry.flow_decorators
     )
     for dec in all_decorators:
         dec_name = _extract_decorator_name(dec)
-        if dec_name in _METAFLOW_DECORATORS:
+        if dec_name in mf_decorator_names:
             used_mf_decorators.add(dec_name)
 
     for entry in registry.steps:
