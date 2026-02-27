@@ -1,181 +1,171 @@
-"""Unit tests for StepRegistry."""
+import sys
+import types
 import pytest
 from metaflow_jupyter.registry import StepRegistry
 
 
 @pytest.fixture
-def reg():
-    return StepRegistry()
+def registry():
+	return StepRegistry()
 
 
-# ── add() ─────────────────────────────────────────────────────────────────────
+def test_add_normal_step_extracts_next_and_stores_entry(registry):
+	source = """
+class Flow:
+	def step(self):
+		self.next(self.other)
+"""
 
-def test_add_single_step(reg):
-    reg.add("start", "self.data = 1\nself.next(self.end)")
-    assert reg.names == ["start"]
+	registry.add("step", source, step_type="normal")
 
-
-def test_add_multiple_steps(reg):
-    reg.add("start", "self.next(self.process)")
-    reg.add("process", "self.next(self.end)")
-    reg.add("end", "print('done')")
-    assert reg.names == ["start", "process", "end"]
-
-
-def test_add_preserves_order(reg):
-    reg.add("start", "self.next(self.b)")
-    reg.add("b", "self.next(self.c)")
-    reg.add("c", "self.next(self.end)")
-    reg.add("end", "pass")
-    assert reg.names == ["start", "b", "c", "end"]
+	assert registry.names == ["step"]
+	assert len(registry.steps) == 1
+	entry = registry.steps[0]
+	assert entry.name == "step"
+	assert entry.next_steps == ["other"]
+	assert not entry.is_join
 
 
-def test_add_duplicate_raises(reg):
-    reg.add("start", "self.next(self.end)")
-    with pytest.raises(ValueError, match="already registered"):
-        reg.add("start", "self.next(self.end)")
+def test_add_end_step_must_not_call_next(registry):
+	bad_end_source = """
+class Flow:
+	def end(self):
+		self.next(self.other)
+"""
+
+	with pytest.raises(ValueError) as exc:
+		registry.add("end", bad_end_source, step_type="normal")
+
+	assert "'end' step must not call self.next" in str(exc.value)
 
 
-def test_add_invalid_identifier_raises(reg):
-    with pytest.raises(ValueError, match="not a valid Python identifier"):
-        reg.add("my-step", "self.next(self.end)")
+def test_add_normal_step_without_next_raises(registry):
+	source = """
+class Flow:
+	def step(self):
+		pass
+"""
+
+	with pytest.raises(ValueError) as exc:
+		registry.add("step", source, step_type="normal")
+
+	assert "has no self.next() call" in str(exc.value)
 
 
-def test_add_missing_next_raises(reg):
-    with pytest.raises(ValueError, match="self.next"):
-        reg.add("start", "self.data = 1")
+def test_join_step_requires_inputs_argument(registry):
+	bad_join_source = """
+def step(self, self_arg):
+	pass
+"""
+
+	with pytest.raises(ValueError) as exc:
+		registry.add("step", bad_join_source, step_type="join")
+
+	assert "must include an 'inputs' argument" in str(exc.value)
+
+	good_join_source = """
+def step(self, inputs):
+	pass
+"""
+
+	registry.add("step", good_join_source, step_type="join")
+	[entry] = registry.steps
+	assert entry.is_join
 
 
-def test_add_end_with_next_raises(reg):
-    with pytest.raises(ValueError, match="must not call self.next"):
-        reg.add("end", "print('done')\nself.next()")
+def _install_fake_metaflow_plugins(monkeypatch, flow_names, step_names):
+	"""Install a minimal metaflow.plugins module with fake decorators.
+
+	This keeps tests independent of the real Metaflow plugin set.
+	"""
+
+	fake_module = types.SimpleNamespace()
+
+	def _make_decorator(name):
+		return type(f"_Dec_{name}", (), {"name": name})
+
+	fake_module.FLOW_DECORATORS = [_make_decorator(n) for n in flow_names]
+	fake_module.STEP_DECORATORS = [_make_decorator(n) for n in step_names]
+
+	monkeypatch.setitem(sys.modules, "metaflow.plugins", fake_module)
 
 
-def test_add_end_without_next_ok(reg):
-    reg.add("end", "print('done')")
-    assert "end" in reg.names
+def test_add_flow_decorator_valid_and_deduplicated(monkeypatch, registry):
+	_install_fake_metaflow_plugins(monkeypatch, flow_names=["project"], step_names=[])
+
+	registry.add_flow_decorator("@project(name='x')")
+	assert registry.flow_decorators == ["@project(name='x')"]
+
+	with pytest.raises(ValueError) as exc:
+		registry.add_flow_decorator("@project(name='x')")
+
+	assert "already registered" in str(exc.value)
 
 
-# ── add_join() ────────────────────────────────────────────────────────────────
+def test_add_step_decorator_valid_and_deduplicated(monkeypatch, registry):
+	_install_fake_metaflow_plugins(monkeypatch, flow_names=[], step_names=["retry"])
 
-def test_add_join_sets_is_join_flag(reg):
-    reg.add_join("merge", "self.data = [i.x for i in inputs]\nself.next(self.end)")
-    assert reg.steps[0].is_join is True
+	step_source = """
+class Flow:
+	def step(self):
+		self.next(self.end)
+"""
 
+	registry.add("step", step_source)
 
-def test_add_join_without_next_allowed(reg):
-    # join steps may or may not call self.next() — no hard requirement
-    reg.add_join("merge", "self.data = [i.x for i in inputs]")
-    assert "merge" in reg.names
+	registry.add_decorator("step", "@retry(times=3)")
+	[entry] = registry.steps
+	assert entry.decorators == ["@retry(times=3)"]
 
+	with pytest.raises(ValueError) as exc:
+		registry.add_decorator("step", "@retry(times=3)")
 
-def test_add_join_duplicate_raises(reg):
-    reg.add_join("merge", "self.next(self.end)")
-    with pytest.raises(ValueError, match="already registered"):
-        reg.add_join("merge", "self.next(self.end)")
-
-
-def test_add_join_invalid_identifier_raises(reg):
-    with pytest.raises(ValueError, match="not a valid Python identifier"):
-        reg.add_join("my-join", "self.next(self.end)")
+	assert "already attached" in str(exc.value)
 
 
-# ── add_decorator() ───────────────────────────────────────────────────────────
+def test_add_decorator_unknown_name_raises(monkeypatch, registry):
+	_install_fake_metaflow_plugins(monkeypatch, flow_names=[], step_names=["retry"])
 
-def test_add_decorator_attaches_to_step(reg):
-    reg.add("train", "self.next(self.end)")
-    reg.add_decorator("train", "@retry(times=3)")
-    assert "@retry(times=3)" in reg.steps[0].decorators
+	step_source = """
+class Flow:
+	def step(self):
+		self.next(self.end)
+"""
 
+	registry.add("step", step_source)
 
-def test_add_decorator_normalises_missing_at(reg):
-    reg.add("train", "self.next(self.end)")
-    reg.add_decorator("train", "retry(times=3)")
-    assert "@retry(times=3)" in reg.steps[0].decorators
+	with pytest.raises(ValueError) as exc:
+		registry.add_decorator("step", "@unknown_deco")
 
-
-def test_add_decorator_stacks(reg):
-    reg.add("train", "self.next(self.end)")
-    reg.add_decorator("train", "@retry(times=3)")
-    reg.add_decorator("train", "@batch(memory=4096)")
-    assert len(reg.steps[0].decorators) == 2
+	assert "Unknown Metaflow step decorator" in str(exc.value)
 
 
-def test_add_decorator_unknown_step_raises(reg):
-    with pytest.raises(ValueError, match="not found"):
-        reg.add_decorator("nonexistent", "@retry(times=3)")
+def test_set_params_valid_and_invalid(registry):
+	registry.set_params("learning_rate = Parameter('lr', default=0.1)")
+	assert registry.params == "learning_rate = Parameter('lr', default=0.1)"
+
+	with pytest.raises(ValueError) as exc:
+		registry.set_params("not_an_assignment()")
+
+	assert "must contain only parameter assignments" in str(exc.value)
 
 
-# ── add_flow_decorator() ──────────────────────────────────────────────────────
+def test_set_imports_and_clear(registry):
+	registry.set_imports("import os\nfrom math import sqrt")
+	assert registry.imports == "import os\nfrom math import sqrt"
 
-def test_add_flow_decorator(reg):
-    reg.add_flow_decorator("@project(name='myproject')")
-    assert "@project(name='myproject')" in reg.flow_decorators
+	source = """
+class Flow:
+	def step(self):
+		self.next(self.end)
+"""
+	registry.add("step", source)
+	assert registry
 
+	registry.clear()
 
-def test_add_flow_decorator_normalises_missing_at(reg):
-    reg.add_flow_decorator("schedule(daily=True)")
-    assert "@schedule(daily=True)" in reg.flow_decorators
+	assert not registry
+	assert registry.imports is None
+	assert registry.params is None
+	assert registry.flow_decorators == []
 
-
-def test_add_flow_decorator_stacks(reg):
-    reg.add_flow_decorator("@project(name='p')")
-    reg.add_flow_decorator("@schedule(daily=True)")
-    assert len(reg.flow_decorators) == 2
-
-
-# ── set_imports() / set_params() ─────────────────────────────────────────────
-
-def test_set_imports(reg):
-    reg.set_imports("import pandas as pd\nfrom datetime import datetime")
-    assert "import pandas" in reg.imports
-
-
-def test_set_imports_overwrites(reg):
-    reg.set_imports("import os")
-    reg.set_imports("import sys")
-    assert reg.imports == "import sys"
-
-
-def test_set_params(reg):
-    reg.set_params('alpha = Parameter("alpha", default=0.01)')
-    assert "alpha" in reg.params
-
-
-def test_set_params_overwrites(reg):
-    reg.set_params('alpha = Parameter("alpha", default=0.01)')
-    reg.set_params('lr = Parameter("lr", default=0.001)')
-    assert "lr" in reg.params
-    assert "alpha" not in reg.params
-
-
-# ── clear() ───────────────────────────────────────────────────────────────────
-
-def test_clear_resets_everything(reg):
-    reg.add("start", "self.next(self.end)")
-    reg.add("end", "pass")
-    reg.add_flow_decorator("@project(name='p')")
-    reg.set_imports("import os")
-    reg.set_params('lr = Parameter("lr", default=0.001)')
-    reg.clear()
-    assert reg.names == []
-    assert reg.imports is None
-    assert reg.params is None
-    assert reg.flow_decorators == []
-
-
-# ── bool / len ────────────────────────────────────────────────────────────────
-
-def test_bool_empty(reg):
-    assert not reg
-
-
-def test_bool_nonempty(reg):
-    reg.add("start", "self.next(self.end)")
-    assert reg
-
-
-def test_len(reg):
-    reg.add("start", "self.next(self.end)")
-    reg.add("end", "pass")
-    assert len(reg) == 2

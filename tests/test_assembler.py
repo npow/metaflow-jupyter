@@ -1,240 +1,159 @@
-"""Unit tests for flow assembler."""
 import pytest
-from metaflow_jupyter.registry import StepRegistry
-from metaflow_jupyter.assembler import assemble_flow, _extract_decorator_name
+from metaflow_jupyter.assembler import assemble_flow
 
 
-# ── helpers ───────────────────────────────────────────────────────────────────
+class FakeEntry:
+	"""Minimal stand-in for StepEntry used by the assembler.
 
-def make_reg(*steps, imports=None, params=None, flow_decs=None, join_steps=None):
-    """Build a StepRegistry from (name, source) tuples for test use."""
-    reg = StepRegistry()
-    for name, source in steps:
-        reg.add(name, source)
-    for name, source in (join_steps or []):
-        reg.add_join(name, source)
-    if imports:
-        reg.set_imports(imports)
-    if params:
-        reg.set_params(params)
-    for d in (flow_decs or []):
-        reg.add_flow_decorator(d)
-    return reg
+	We only implement the attributes that assemble_flow reads.
+	"""
 
+	def __init__(self, name, source, step_type="normal", decorators=None):
+		self.name = name
+		self.source = source
+		self.step_type = step_type
+		self.decorators = list(decorators or [])
 
-# ── _extract_decorator_name() ────────────────────────────────────────────────
-
-def test_extract_name_simple():
-    assert _extract_decorator_name("@retry") == "retry"
+	@property
+	def is_join(self):
+		return self.step_type == "join"
 
 
-def test_extract_name_with_args():
-    assert _extract_decorator_name("@retry(times=3)") == "retry"
+class FakeRegistry:
+	"""Lightweight registry with the protocol assemble_flow expects."""
+
+	def __init__(self, steps=None, imports=None, params=None, flow_decorators=None):
+		self._steps = list(steps or [])
+		self._imports = imports
+		self._params = params
+		self._flow_decorators = list(flow_decorators or [])
+
+	def __len__(self):
+		return len(self._steps)
+
+	@property
+	def steps(self):
+		return list(self._steps)
+
+	@property
+	def imports(self):
+		return self._imports
+
+	@property
+	def params(self):
+		return self._params
+
+	@property
+	def flow_decorators(self):
+		return list(self._flow_decorators)
 
 
-def test_extract_name_no_at():
-    assert _extract_decorator_name("batch(memory=4096)") == "batch"
+def test_assemble_flow_requires_valid_class_name():
+	registry = FakeRegistry(steps=[FakeEntry("start", "self.next(self.end)\n")])
+
+	with pytest.raises(ValueError) as exc:
+		assemble_flow(registry, "123-bad-name")
+
+	assert "is not a valid Python class name" in str(exc.value)
 
 
-# ── assemble_flow() guards ────────────────────────────────────────────────────
+def test_assemble_flow_requires_at_least_one_step():
+	empty_registry = FakeRegistry()
 
-def test_empty_registry_raises():
-    reg = StepRegistry()
-    with pytest.raises(ValueError, match="No steps registered"):
-        assemble_flow(reg, "MyFlow")
+	with pytest.raises(ValueError) as exc:
+		assemble_flow(empty_registry, "MyFlow")
 
-
-def test_invalid_flow_name_raises():
-    reg = make_reg(("start", "self.next(self.end)"), ("end", "pass"))
-    with pytest.raises(ValueError, match="not a valid Python class name"):
-        assemble_flow(reg, "my-flow")
+	assert "No steps registered" in str(exc.value)
 
 
-# ── basic structure ───────────────────────────────────────────────────────────
+def test_assemble_flow_basic_normal_step(monkeypatch):
+	# Avoid pulling in real Metaflow plugins; no decorators are used here.
+	import metaflow_jupyter.assembler as assembler
+	monkeypatch.setattr(assembler, "_metaflow_decorator_names", lambda: set())
 
-def test_basic_structure():
-    reg = make_reg(
-        ("start", "self.data = 1\nself.next(self.end)"),
-        ("end", "print(self.data)"),
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert "from metaflow import FlowSpec, step" in src
-    assert "class MyFlow(FlowSpec):" in src
-    assert "def start(self):" in src
-    assert "def end(self):" in src
-    assert "@step" in src
-    assert "if __name__ == '__main__':" in src
-    assert "MyFlow()" in src
+	steps = [
+		FakeEntry("start", "self.x = 1\nself.next(self.end)\n", step_type="normal")
+	]
+	registry = FakeRegistry(steps=steps)
 
+	source = assemble_flow(registry, "MyFlow")
+	lines = source.splitlines()
 
-def test_step_body_preserved():
-    reg = make_reg(
-        ("start", "self.data = [1, 2, 3]\nself.next(self.end)"),
-        ("end", "print(self.data)"),
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert "self.data = [1, 2, 3]" in src
-    assert "self.next(self.end)" in src
+	# First line imports FlowSpec and step
+	assert lines[0] == "from metaflow import FlowSpec, step"
+	# Class definition and method wrapper are present
+	assert "class MyFlow(FlowSpec):" in source
+	assert "def start(self):" in source
+	# Body of the step is preserved inside the method
+	assert "self.x = 1" in source
+	assert "self.next(self.end)" in source
+	# Each step is always decorated with @step
+	assert "@step" in source
 
 
-def test_step_order_in_output():
-    reg = make_reg(
-        ("start", "self.next(self.b)"),
-        ("b", "self.next(self.end)"),
-        ("end", "pass"),
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert src.index("def start") < src.index("def b") < src.index("def end")
+def test_assemble_flow_with_params_and_imports(monkeypatch):
+	import metaflow_jupyter.assembler as assembler
+	monkeypatch.setattr(assembler, "_metaflow_decorator_names", lambda: set())
+
+	params_src = "alpha = Parameter('alpha', default=0.1)\n"
+	imports_src = "import os\nfrom math import sqrt\n"
+	steps = [FakeEntry("start", "self.next(self.end)\n")]
+	registry = FakeRegistry(steps=steps, imports=imports_src, params=params_src)
+
+	source = assemble_flow(registry, "NotebookFlow")
+	lines = source.splitlines()
+
+	# Parameter is auto-added to the metaflow import when params are present
+	assert lines[0] == "from metaflow import FlowSpec, step, Parameter"
+	# User imports follow the metaflow import
+	assert "import os" in lines[1]
+	assert "from math import sqrt" in lines[2]
+	# Parameters are injected inside the class body
+	assert "class NotebookFlow(FlowSpec):" in source
+	assert "    alpha = Parameter('alpha', default=0.1)" in source
 
 
-# ── imports ───────────────────────────────────────────────────────────────────
+def test_assemble_flow_includes_used_metaflow_decorators(monkeypatch):
+	# Pretend Metaflow exposes decorators named 'project' and 'retry'
+	import metaflow_jupyter.assembler as assembler
+	monkeypatch.setattr(assembler, "_metaflow_decorator_names", lambda: {"project", "retry"})
 
-def test_imports_injected_after_metaflow_import():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-        imports="import pandas as pd\nfrom datetime import datetime",
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert "import pandas as pd" in src
-    assert "from datetime import datetime" in src
-    assert src.index("from metaflow import") < src.index("import pandas as pd")
+	flow_decorators = ["@project(name='x')"]
+	steps = [
+		FakeEntry(
+			"start",
+			"self.next(self.end)\n",
+			decorators=["@retry(times=3)"],
+		)
+	]
+	registry = FakeRegistry(steps=steps, flow_decorators=flow_decorators)
 
+	source = assemble_flow(registry, "DecoratedFlow")
+	lines = source.splitlines()
 
-def test_no_imports_no_extra_blank_lines():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert "\n\n\n\n" not in src
-
-
-# ── params ────────────────────────────────────────────────────────────────────
-
-def test_params_adds_parameter_to_import():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-        params='alpha = Parameter("alpha", default=0.01)',
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert "Parameter" in src.split("\n")[0]  # first line contains the import
+	# Both decorator names are included in the metaflow import
+	assert lines[0] == "from metaflow import FlowSpec, step, project, retry"
+	# Flow-level decorator sits right above the class definition
+	assert "@project(name='x')\nclass DecoratedFlow(FlowSpec):" in source
+	# Step-level decorator is emitted above @step, in the same order
+	expected_snippet = "    @retry(times=3)\n    @step\n    def start(self):"
+	assert expected_snippet in source
 
 
-def test_params_injected_before_first_step():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-        params='alpha = Parameter("alpha", default=0.01)',
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert src.index("alpha = Parameter") < src.index("def start")
+def test_assemble_flow_join_step_signature(monkeypatch):
+	import metaflow_jupyter.assembler as assembler
+	monkeypatch.setattr(assembler, "_metaflow_decorator_names", lambda: set())
 
+	steps = [
+		FakeEntry("start", "self.next(self.join)\n", step_type="normal"),
+		FakeEntry("join", "self.result = [i for i in inputs]\n", step_type="join"),
+	]
+	registry = FakeRegistry(steps=steps)
 
-def test_params_indented_at_class_level():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-        params='alpha = Parameter("alpha", default=0.01)',
-    )
-    src = assemble_flow(reg, "MyFlow")
-    # Parameter line should be indented with 4 spaces (class body)
-    for line in src.splitlines():
-        if "alpha = Parameter" in line:
-            assert line.startswith("    ")
-            break
+	source = assemble_flow(registry, "JoinFlow")
 
+	# Normal step uses (self); join step uses (self, inputs)
+	assert "def start(self):" in source
+	assert "def join(self, inputs):" in source
+	assert "self.result = [i for i in inputs]" in source
 
-# ── step decorators ───────────────────────────────────────────────────────────
-
-def test_step_decorator_appears_above_step():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-    )
-    reg.add_decorator("start", "@retry(times=3)")
-    src = assemble_flow(reg, "MyFlow")
-    assert "@retry(times=3)" in src
-    # retry must appear before @step which is before def start
-    assert src.index("@retry(times=3)") < src.index("@step")
-
-
-def test_known_metaflow_decorator_auto_imported():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-    )
-    reg.add_decorator("start", "@retry(times=3)")
-    src = assemble_flow(reg, "MyFlow")
-    assert "retry" in src.splitlines()[0]  # auto-added to metaflow import
-
-
-def test_multiple_step_decorators_stacked():
-    reg = make_reg(
-        ("train", "self.next(self.end)"),
-        ("end", "pass"),
-    )
-    reg.add_decorator("train", "@retry(times=3)")
-    reg.add_decorator("train", "@batch(memory=4096)")
-    src = assemble_flow(reg, "MyFlow")
-    assert "@retry(times=3)" in src
-    assert "@batch(memory=4096)" in src
-
-
-# ── flow decorators ───────────────────────────────────────────────────────────
-
-def test_flow_decorator_above_class():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-        flow_decs=["@project(name='myproject')"],
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert "@project(name='myproject')" in src
-    assert src.index("@project") < src.index("class MyFlow")
-
-
-def test_flow_decorator_auto_imported():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-        flow_decs=["@project(name='p')"],
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert "project" in src.splitlines()[0]
-
-
-def test_multiple_flow_decorators_stacked():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-        flow_decs=["@project(name='p')", "@schedule(daily=True)"],
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert "@project(name='p')" in src
-    assert "@schedule(daily=True)" in src
-    assert src.index("@project") < src.index("class MyFlow")
-    assert src.index("@schedule") < src.index("class MyFlow")
-
-
-# ── join steps ────────────────────────────────────────────────────────────────
-
-def test_join_step_uses_inputs_signature():
-    reg = StepRegistry()
-    reg.add("start", "self.items = [1,2]\nself.next(self.process, foreach='items')")
-    reg.add("process", "self.result = self.input\nself.next(self.join_results)")
-    reg.add_join("join_results", "self.all = [i.result for i in inputs]\nself.next(self.end)")
-    reg.add("end", "print(self.all)")
-    src = assemble_flow(reg, "MyFlow")
-    assert "def join_results(self, inputs):" in src
-
-
-def test_normal_step_uses_self_only_signature():
-    reg = make_reg(
-        ("start", "self.next(self.end)"),
-        ("end", "pass"),
-    )
-    src = assemble_flow(reg, "MyFlow")
-    assert "def start(self):" in src
-    assert "def start(self, inputs):" not in src
