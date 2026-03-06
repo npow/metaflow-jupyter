@@ -12,11 +12,12 @@ requires-python = ">=3.9"
 dependencies = [
     "metaflow",
     "ipython",
+    "nbformat",
 ]
 
 [project.optional-dependencies]
 widgets = ["anywidget"]
-dev = ["pytest", "nbformat"]
+dev = ["pytest"]
 
 [project.scripts]
 mf-export = "metaflow_jupyter.export:main"
