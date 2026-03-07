@@ -12,10 +12,10 @@ requires-python = ">=3.9"
 dependencies = [
     "metaflow",
     "ipython",
+    "anywidget",
 ]
 
 [project.optional-dependencies]
-widgets = ["anywidget"]
 dev = ["pytest", "nbformat"]
 
 [project.scripts]
