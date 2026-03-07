@@ -1,0 +1,62 @@
+.dag-widget-root {
+  font-family: monospace;
+  user-select: none;
+}
+
+.dag-svg {
+  display: block;
+  overflow: visible;
+}
+
+.dag-node rect {
+  transition: filter 0.15s ease;
+}
+
+.dag-node:hover rect:last-of-type {
+  filter: brightness(1.15);
+}
+
+.dag-task-panel {
+  margin-top: 16px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  padding: 12px 16px;
+  font-size: 12px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.dag-panel-title {
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.dag-panel-empty {
+  color: #6b7280;
+}
+
+.dag-task-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.dag-task-table th,
+.dag-task-table td {
+  text-align: left;
+  padding: 3px 8px;
+  border-bottom: 1px solid #f3f4f6;
+}
+
+.dag-task-table th {
+  color: #374151;
+  font-weight: 600;
+}
+
+.dag-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: middle;
+}
